@@ -165,9 +165,14 @@ data class ActiveAudioFormat(
     val channelCount: Int = 2,
     val sampleRateHz: Int = 0,
     val bitrateBps: Int = 0,
+    val bitDepth: Int = 0,
+    val isFlac: Boolean = false,
     val isDolbyAtmos: Boolean = false,
     val isDolbyDigitalPlus: Boolean = false,
-    val isMultichannel: Boolean = false
+    val isMultichannel: Boolean = false,
+    val isHardwareDecoder: Boolean = false,
+    val activeDecoderName: String = "",
+    val isOffloaded: Boolean = false
 ) {
     val channelLayoutLabel: String
         get() = when {
@@ -177,7 +182,27 @@ data class ActiveAudioFormat(
             channelCount == 1 -> "Mono"
             else -> "Stereo"
         }
+
+    val bitDepthLabel: String
+        get() = if (bitDepth > 0) "${bitDepth}-bit" else ""
 }
+
+data class FlacHardwareState(
+    val isEnabled: Boolean = true,
+    val hasHardwareFlacDecoder: Boolean = false,
+    val isSoftwareFallbackAvailable: Boolean = true,
+    val preferredDecoderName: String = "",
+    val softwareDecoderName: String = "",
+    val maxSampleRateHz: Int = 0,
+    val maxChannelCount: Int = 2,
+    val supportsFloatOutput: Boolean = true,
+    val supportsAudioOffload: Boolean = false,
+    val isOffloadPolicyEngaged: Boolean = false,
+    val activeDecoderName: String = "",
+    val isActiveDecoderHardware: Boolean = false,
+    val isActiveFlacHardware: Boolean = false,
+    val isOffloadActive: Boolean = false
+)
 
 data class SpatialAudioState(
     val isEnabled: Boolean = false,

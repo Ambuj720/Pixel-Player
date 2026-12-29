@@ -592,6 +592,7 @@ private fun ActiveDestinationContent(
         NavDestination.EQUALIZER -> EqualizerScreen(
             eqState = uiState.eqState,
             spatialAudio = uiState.spatialAudio,
+            flacHardware = uiState.flacHardware,
             activeAudioFormat = uiState.playback.activeAudioFormat,
             playbackSpeed = uiState.playback.playbackSpeed,
             sleepTimer = uiState.sleepTimer,
@@ -599,6 +600,7 @@ private fun ActiveDestinationContent(
             onApplyPreset = viewModel::applyEqPreset,
             onBandLevelChange = viewModel::setEqBandLevel,
             onToggleDolbyAtmos = viewModel::setDolbyAtmosEnabled,
+            onToggleHardwareFlac = viewModel::setHardwareFlacEnabled,
             onSelectAtmosProfile = viewModel::setAtmosProfile,
             onVirtualizerStrengthChange = viewModel::setSpatialVirtualizerStrength,
             onBassBoostStrengthChange = viewModel::setBassBoostStrength,
@@ -613,6 +615,7 @@ private fun ActiveDestinationContent(
             onColorPresetChange = viewModel::setColorPreset,
             onDynamicAlbumColorsChange = viewModel::setDynamicAlbumColors,
             onDolbyAtmosChange = viewModel::setDolbyAtmosEnabled,
+            onHardwareFlacChange = viewModel::setHardwareFlacEnabled,
             onGaplessChange = viewModel::setGaplessEnabled,
             onReducedMotionChange = viewModel::setReducedMotion,
             onImportClick = onImportClick,

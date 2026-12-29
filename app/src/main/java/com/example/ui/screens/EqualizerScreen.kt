@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.SpatialAudio
 import androidx.compose.material.icons.rounded.Speed
@@ -58,6 +59,7 @@ import com.example.data.model.AtmosProfile
 import com.example.data.model.EqBand
 import com.example.data.model.EqPreset
 import com.example.data.model.EqState
+import com.example.data.model.FlacHardwareState
 import com.example.data.model.SleepTimerState
 import com.example.data.model.SpatialAudioState
 import com.example.ui.components.formatDurationMs
@@ -71,6 +73,7 @@ private val STUDIO_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 fun EqualizerScreen(
     eqState: EqState,
     spatialAudio: SpatialAudioState,
+    flacHardware: FlacHardwareState,
     activeAudioFormat: ActiveAudioFormat,
     playbackSpeed: Float,
     sleepTimer: SleepTimerState,
@@ -78,6 +81,7 @@ fun EqualizerScreen(
     onApplyPreset: (EqPreset) -> Unit,
     onBandLevelChange: (bandIndex: Int, levelMb: Int) -> Unit,
     onToggleDolbyAtmos: (Boolean) -> Unit,
+    onToggleHardwareFlac: (Boolean) -> Unit,
     onSelectAtmosProfile: (AtmosProfile) -> Unit,
     onVirtualizerStrengthChange: (Int) -> Unit,
     onBassBoostStrengthChange: (Int) -> Unit,
@@ -284,14 +288,23 @@ fun EqualizerScreen(
                             label = "Active Track Stream",
                             value = buildString {
                                 append(activeAudioFormat.codecLabel)
+                                if (activeAudioFormat.bitDepth > 0) {
+                                    append(" • ")
+                                    append(activeAudioFormat.bitDepthLabel)
+                                }
                                 append(" • ")
                                 append(activeAudioFormat.channelLayoutLabel)
                                 if (activeAudioFormat.sampleRateHz > 0) {
                                     append(" • ")
                                     append(String.format("%.1f kHz", activeAudioFormat.sampleRateHz / 1000f))
                                 }
+                                if (activeAudioFormat.activeDecoderName.isNotEmpty()) {
+                                    append(if (activeAudioFormat.isHardwareDecoder) " • HW" else " • SW")
+                                }
                             },
-                            active = activeAudioFormat.isDolbyAtmos || activeAudioFormat.isMultichannel
+                            active = activeAudioFormat.isDolbyAtmos ||
+                                activeAudioFormat.isMultichannel ||
+                                (activeAudioFormat.isFlac && activeAudioFormat.isHardwareDecoder)
                         )
                     }
 
@@ -317,6 +330,130 @@ fun EqualizerScreen(
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // Hardware FLAC Codec & Hi-Res Output Card
+        item(key = "hardware_flac_card") {
+            val isDspActive = eqState.isEnabled || spatialAudio.isEnabled ||
+                kotlin.math.abs(playbackSpeed - 1.0f) > 0.01f
+            Surface(
+                color = if (flacHardware.isEnabled) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f)
+                else MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(30.dp),
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                color = if (flacHardware.isEnabled) MaterialTheme.colorScheme.secondary
+                                else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                contentColor = if (flacHardware.isEnabled) MaterialTheme.colorScheme.onSecondary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.HighQuality,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "Hardware FLAC Engine",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when {
+                                        flacHardware.isEnabled && flacHardware.hasHardwareFlacDecoder ->
+                                            "Hardware MediaCodec preferred • Float Hi-Res & DSP offload"
+                                        flacHardware.isEnabled ->
+                                            "Software FLAC fallback • Float Hi-Res output enabled"
+                                        else ->
+                                            "Standard decoding path (hardware preference off)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = flacHardware.isEnabled,
+                            onCheckedChange = onToggleHardwareFlac,
+                            modifier = Modifier.testTag("hardware_flac_switch")
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "FLAC CODEC & HI-RES TELEMETRY",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        CapabilityStatusRow(
+                            label = "Hardware FLAC Decoder",
+                            value = when {
+                                flacHardware.hasHardwareFlacDecoder ->
+                                    flacHardware.preferredDecoderName.ifEmpty { "Available" }
+                                flacHardware.softwareDecoderName.isNotEmpty() ->
+                                    "${flacHardware.softwareDecoderName} (SW)"
+                                else -> "Software Fallback"
+                            },
+                            active = flacHardware.hasHardwareFlacDecoder
+                        )
+                        CapabilityStatusRow(
+                            label = "Max Decodable Spec",
+                            value = buildString {
+                                if (flacHardware.maxSampleRateHz > 0) {
+                                    append(String.format("%.1f kHz", flacHardware.maxSampleRateHz / 1000f))
+                                    append(" • ")
+                                }
+                                append("${flacHardware.maxChannelCount}-Ch")
+                            },
+                            active = flacHardware.maxSampleRateHz >= 96_000 || flacHardware.maxChannelCount > 2
+                        )
+                        CapabilityStatusRow(
+                            label = "Audio Output Path",
+                            value = when {
+                                flacHardware.isOffloadActive -> "Direct Hardware Offload"
+                                !flacHardware.isEnabled -> "Standard PCM"
+                                isDspActive -> "32-bit Float (DSP Active)"
+                                flacHardware.supportsAudioOffload -> "Offload Ready • Float Hi-Res"
+                                else -> "32-bit Float Hi-Res"
+                            },
+                            active = flacHardware.isOffloadActive || flacHardware.isEnabled
+                        )
+                        CapabilityStatusRow(
+                            label = "Live Stream Decoder",
+                            value = when {
+                                flacHardware.activeDecoderName.isNotEmpty() -> buildString {
+                                    append(flacHardware.activeDecoderName)
+                                    append(if (flacHardware.isActiveDecoderHardware) " (HW)" else " (SW)")
+                                }
+                                else -> "Idle (Start playback)"
+                            },
+                            active = flacHardware.isActiveFlacHardware || flacHardware.isActiveDecoderHardware
                         )
                     }
                 }
@@ -769,7 +906,10 @@ private fun CapabilityStatusRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(end = 12.dp)
+        ) {
             Icon(
                 imageVector = if (active) Icons.Rounded.CheckCircle else Icons.Rounded.Info,
                 contentDescription = null,
@@ -780,13 +920,18 @@ private fun CapabilityStatusRow(
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         Text(
             text = value,
             style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
     }
 }

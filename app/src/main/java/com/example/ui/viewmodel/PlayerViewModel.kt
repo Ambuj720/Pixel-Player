@@ -16,6 +16,7 @@ import com.example.data.model.AtmosProfile
 import com.example.data.model.ColorPreset
 import com.example.data.model.EqPreset
 import com.example.data.model.EqState
+import com.example.data.model.FlacHardwareState
 import com.example.data.model.LibraryTab
 import com.example.data.model.NavDestination
 import com.example.data.model.Playlist
@@ -84,6 +85,7 @@ data class PlayerUiState(
     val playback: PlaybackState = PlaybackState(),
     val eqState: EqState = EqState(),
     val spatialAudio: SpatialAudioState = SpatialAudioState(),
+    val flacHardware: FlacHardwareState = FlacHardwareState(),
     val preferences: UserPreferences = UserPreferences(),
     val sleepTimer: SleepTimerState = SleepTimerState(),
     val filters: LibraryUiFilters = LibraryUiFilters(),
@@ -305,18 +307,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val playback: PlaybackState,
         val eqState: EqState,
         val spatialAudio: SpatialAudioState,
+        val flacHardware: FlacHardwareState,
         val prefs: UserPreferences,
         val sleep: SleepTimerState
     )
 
-    private val audioAndPrefsFlow = combine(
-        audioEngine.playbackState,
+    private val dspControllersFlow = combine(
         audioEngine.equalizerController.state,
         audioEngine.spatialAudioController.state,
+        audioEngine.flacHardwareController.state
+    ) { eq, spatial, flac -> Triple(eq, spatial, flac) }
+
+    private val audioAndPrefsFlow = combine(
+        audioEngine.playbackState,
+        dspControllersFlow,
         preferencesRepo.preferences,
         _sleepTimer
-    ) { playback, eq, spatial, prefs, sleep ->
-        AudioAndPrefsBundle(playback, eq, spatial, prefs, sleep)
+    ) { playback, dsp, prefs, sleep ->
+        AudioAndPrefsBundle(playback, dsp.first, dsp.second, dsp.third, prefs, sleep)
     }
 
     val uiState: StateFlow<PlayerUiState> = combine(
@@ -342,6 +350,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             playback = audioPrefs.playback,
             eqState = audioPrefs.eqState,
             spatialAudio = audioPrefs.spatialAudio,
+            flacHardware = audioPrefs.flacHardware,
             preferences = audioPrefs.prefs,
             sleepTimer = audioPrefs.sleep,
             filters = overlay.filters,
@@ -389,6 +398,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 virtualizerStrength = prefs.spatialVirtualizerStrength,
                 bassBoostStrength = prefs.bassBoostStrength
             )
+            audioEngine.setHardwareFlacEnabled(prefs.hardwareFlacEnabled)
             audioEngine.setSpatializationEnabled(prefs.dolbyAtmosEnabled)
             _preferencesLoaded.value = true
         }
@@ -709,6 +719,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     // --- Equalizer ---
     fun setEqEnabled(enabled: Boolean) {
         audioEngine.equalizerController.setEnabled(enabled)
+        audioEngine.syncAudioOffloadPolicy()
         persistEq()
     }
 
@@ -731,6 +742,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 bandsMb = eq.bands.map { it.levelMb }
             )
         }
+    }
+
+    // --- Hardware FLAC Lossless Engine ---
+    fun setHardwareFlacEnabled(enabled: Boolean) {
+        audioEngine.setHardwareFlacEnabled(enabled)
+        viewModelScope.launch { preferencesRepo.setHardwareFlacEnabled(enabled) }
+        val hwAvailable = audioEngine.flacHardwareController.state.value.hasHardwareFlacDecoder
+        showBanner(
+            when {
+                enabled && hwAvailable -> "Hardware FLAC decoding & Hi-Res output enabled"
+                enabled -> "Hi-Res FLAC output enabled (using software fallback decoder)"
+                else -> "Hardware FLAC preference turned off (standard decoding)"
+            }
+        )
     }
 
     // --- Dolby Atmos & Spatial Audio ---

@@ -11,8 +11,13 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioOffloadSupportProvider
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -37,6 +42,9 @@ object SharedPlayerHolder {
     @Volatile
     private var trackSelector: DefaultTrackSelector? = null
 
+    @Volatile
+    private var hardwareFlacPreferred: Boolean = true
+
     private val shutdownHooks = CopyOnWriteArrayList<() -> Unit>()
     private val isTerminating = AtomicBoolean(false)
 
@@ -52,15 +60,48 @@ object SharedPlayerHolder {
         return player ?: synchronized(this) {
             player ?: run {
                 val appContext = context.applicationContext
+                val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                    .setAudioOffloadMode(
+                        if (hardwareFlacPreferred) {
+                            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                        } else {
+                            TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                        }
+                    )
+                    .setIsGaplessSupportRequired(true)
+                    .setIsSpeedChangeSupportRequired(false)
+                    .build()
+
                 val selector = DefaultTrackSelector(appContext).apply {
                     parameters = buildUponParameters()
                         .setConstrainAudioChannelCountToDeviceCapabilities(true)
                         .setExceedAudioConstraintsIfNecessary(true)
+                        .setAudioOffloadPreferences(offloadPrefs)
                         .build()
                 }
                 trackSelector = selector
 
-                ExoPlayer.Builder(appContext)
+                val renderersFactory = object : DefaultRenderersFactory(appContext) {
+                    override fun buildAudioSink(
+                        context: Context,
+                        enableFloatOutput: Boolean,
+                        enableAudioTrackPlaybackParams: Boolean
+                    ): AudioSink {
+                        return DefaultAudioSink.Builder(context)
+                            .setEnableFloatOutput(enableFloatOutput || hardwareFlacPreferred)
+                            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                            .setAudioOffloadSupportProvider(DefaultAudioOffloadSupportProvider(context))
+                            .build()
+                    }
+                }.apply {
+                    setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                    forceEnableMediaCodecAsynchronousQueueing()
+                    setMediaCodecSelector(
+                        FlacHardwareSupport.createMediaCodecSelector { hardwareFlacPreferred }
+                    )
+                }
+
+                ExoPlayer.Builder(appContext, renderersFactory)
                     .setTrackSelector(selector)
                     .setAudioAttributes(
                         AudioAttributes.Builder()
@@ -94,6 +135,34 @@ object SharedPlayerHolder {
                 .setConstrainAudioChannelCountToDeviceCapabilities(enabled)
                 .setMaxAudioChannelCount(if (enabled) Int.MAX_VALUE else 2)
                 .setExceedAudioConstraintsIfNecessary(true)
+                .build()
+        }
+    }
+
+    /**
+     * Updates hardware FLAC codec selection preference and Media3 AudioOffloadPreferences.
+     * When host-side DSP effects (5-band EQ / Spatial Virtualizer) or non-1x speed are active,
+     * offload yields cleanly to host PCM so audio effects never silently stop processing.
+     */
+    fun configureHardwareFlac(
+        preferHardwareDecoder: Boolean,
+        engageAudioOffload: Boolean
+    ) {
+        hardwareFlacPreferred = preferHardwareDecoder
+        trackSelector?.let { selector ->
+            val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(
+                    if (engageAudioOffload) {
+                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                    } else {
+                        TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                    }
+                )
+                .setIsGaplessSupportRequired(true)
+                .setIsSpeedChangeSupportRequired(false)
+                .build()
+            selector.parameters = selector.buildUponParameters()
+                .setAudioOffloadPreferences(offloadPrefs)
                 .build()
         }
     }

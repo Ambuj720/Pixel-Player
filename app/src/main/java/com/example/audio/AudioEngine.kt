@@ -14,6 +14,7 @@ import android.util.LruCache
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -22,7 +23,11 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderCounters
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.data.model.ActiveAudioFormat
@@ -67,12 +72,14 @@ data class PlaybackState(
         get() = queue.getOrNull(currentIndex)
 }
 
+@OptIn(UnstableApi::class)
 class AudioEngine(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val exoPlayer: ExoPlayer = SharedPlayerHolder.getOrCreatePlayer(context)
     val equalizerController = EqualizerController()
     val spatialAudioController = SpatialAudioController(context)
+    val flacHardwareController = FlacHardwareController(context)
 
     private val _playbackState = MutableStateFlow(PlaybackState())
     val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
@@ -105,7 +112,18 @@ class AudioEngine(private val context: Context) {
         override fun onTracksChanged(tracks: Tracks) {
             val format = extractSelectedAudioFormat(tracks)
             if (format != null) {
-                _playbackState.update { it.copy(activeAudioFormat = format) }
+                val cur = _playbackState.value.activeAudioFormat
+                val sameCodec = cur.mimeType.equals(format.mimeType, ignoreCase = true)
+                _playbackState.update {
+                    it.copy(
+                        activeAudioFormat = format.copy(
+                            bitDepth = if (format.bitDepth > 0) format.bitDepth else if (sameCodec) cur.bitDepth else 0,
+                            activeDecoderName = if (sameCodec) cur.activeDecoderName else "",
+                            isHardwareDecoder = if (sameCodec) cur.isHardwareDecoder else false,
+                            isOffloaded = if (sameCodec) cur.isOffloaded else false
+                        )
+                    )
+                }
             }
         }
 
@@ -171,11 +189,108 @@ class AudioEngine(private val context: Context) {
         }
     }
 
+    @OptIn(UnstableApi::class)
+    private val analyticsListener = object : AnalyticsListener {
+        override fun onAudioDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long
+        ) {
+            val isHw = FlacHardwareSupport.isCodecNameHardware(decoderName)
+            val isFlac = _playbackState.value.activeAudioFormat.isFlac ||
+                decoderName.contains("flac", ignoreCase = true)
+            flacHardwareController.updateActiveDecoder(
+                decoderName = decoderName,
+                isHardware = isHw,
+                isFlacStream = isFlac
+            )
+            _playbackState.update { state ->
+                state.copy(
+                    activeAudioFormat = state.activeAudioFormat.copy(
+                        activeDecoderName = decoderName,
+                        isHardwareDecoder = isHw,
+                        isFlac = state.activeAudioFormat.isFlac || isFlac
+                    )
+                )
+            }
+        }
+
+        override fun onAudioInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: DecoderReuseEvaluation?
+        ) {
+            val mime = format.sampleMimeType.orEmpty()
+            val isFlac = mime.equals(MimeTypes.AUDIO_FLAC, ignoreCase = true)
+            val bitDepth = FlacHardwareSupport.pcmEncodingToBitDepth(format.pcmEncoding)
+            val sampleRate = format.sampleRate.takeIf { it > 0 } ?: 0
+            val channels = format.channelCount.takeIf { it > 0 } ?: 0
+            val bitrate = format.bitrate.takeIf { it > 0 } ?: 0
+
+            _playbackState.update { state ->
+                val cur = state.activeAudioFormat
+                state.copy(
+                    activeAudioFormat = cur.copy(
+                        mimeType = mime.ifBlank { cur.mimeType },
+                        isFlac = isFlac || cur.isFlac,
+                        bitDepth = if (bitDepth > 0) bitDepth else cur.bitDepth,
+                        sampleRateHz = if (sampleRate > 0) sampleRate else cur.sampleRateHz,
+                        channelCount = if (channels > 0) channels else cur.channelCount,
+                        bitrateBps = if (bitrate > 0) bitrate else cur.bitrateBps
+                    )
+                )
+            }
+            val currentDecoder = flacHardwareController.state.value.activeDecoderName
+            if (currentDecoder.isNotEmpty() && isFlac) {
+                flacHardwareController.updateActiveDecoder(
+                    decoderName = currentDecoder,
+                    isHardware = FlacHardwareSupport.isCodecNameHardware(currentDecoder),
+                    isFlacStream = true
+                )
+            }
+        }
+
+        override fun onAudioTrackInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            audioTrackConfig: AudioSink.AudioTrackConfig
+        ) {
+            val isOffloaded = audioTrackConfig.offload
+            val trackBitDepth = FlacHardwareSupport.pcmEncodingToBitDepth(audioTrackConfig.encoding)
+            flacHardwareController.updateOffloadActive(isOffloaded)
+            _playbackState.update { state ->
+                val cur = state.activeAudioFormat
+                state.copy(
+                    activeAudioFormat = cur.copy(
+                        isOffloaded = isOffloaded,
+                        bitDepth = if (cur.bitDepth > 0) cur.bitDepth else trackBitDepth
+                    )
+                )
+            }
+        }
+
+        override fun onAudioDisabled(
+            eventTime: AnalyticsListener.EventTime,
+            decoderCounters: DecoderCounters
+        ) {
+            flacHardwareController.clearActiveStream()
+            _playbackState.update { state ->
+                state.copy(
+                    activeAudioFormat = state.activeAudioFormat.copy(
+                        activeDecoderName = "",
+                        isHardwareDecoder = false,
+                        isOffloaded = false
+                    )
+                )
+            }
+        }
+    }
+
     private val shutdownHook: () -> Unit = { releaseListener() }
 
     init {
         exoPlayer.addListener(playerListener)
-        @OptIn(UnstableApi::class)
+        exoPlayer.addAnalyticsListener(analyticsListener)
         val initialSession = exoPlayer.audioSessionId
         if (initialSession != 0) {
             equalizerController.attachToSession(initialSession)
@@ -205,6 +320,30 @@ class AudioEngine(private val context: Context) {
     fun setSpatializationEnabled(enabled: Boolean) {
         SharedPlayerHolder.configureSpatialization(enabled)
         spatialAudioController.setEnabled(enabled)
+        syncAudioOffloadPolicy()
+    }
+
+    fun setHardwareFlacEnabled(enabled: Boolean) {
+        flacHardwareController.setEnabled(enabled)
+        syncAudioOffloadPolicy()
+    }
+
+    /**
+     * Coordinates ExoPlayer audio offload with active host-side DSP effects and playback speed.
+     * Hardware FLAC MediaCodec decoding stays active whenever enabled; direct DSP offload
+     * engages when EQ, Spatial Virtualizer, and non-1x speed do not require host PCM processing.
+     */
+    fun syncAudioOffloadPolicy() {
+        val flacEnabled = flacHardwareController.state.value.isEnabled
+        val eqActive = equalizerController.state.value.isEnabled
+        val spatialActive = spatialAudioController.state.value.isEnabled
+        val speedModified = kotlin.math.abs(_playbackState.value.playbackSpeed - 1.0f) > 0.01f
+        val engageOffload = flacEnabled && !eqActive && !spatialActive && !speedModified
+        flacHardwareController.setOffloadPolicyEngaged(engageOffload)
+        SharedPlayerHolder.configureHardwareFlac(
+            preferHardwareDecoder = flacEnabled,
+            engageAudioOffload = engageOffload
+        )
     }
 
     private fun extractSelectedAudioFormat(tracks: Tracks): ActiveAudioFormat? {
@@ -217,6 +356,8 @@ class AudioEngine(private val context: Context) {
                         val channels = fmt.channelCount.takeIf { it > 0 } ?: 2
                         val sampleRate = fmt.sampleRate.takeIf { it > 0 } ?: 0
                         val bitrate = fmt.bitrate.takeIf { it > 0 } ?: 0
+                        val bitDepth = FlacHardwareSupport.pcmEncodingToBitDepth(fmt.pcmEncoding)
+                        val isFlac = mime.equals(MimeTypes.AUDIO_FLAC, ignoreCase = true)
                         val isAtmos = mime.equals(MimeTypes.AUDIO_E_AC3_JOC, ignoreCase = true) ||
                             mime.equals(MimeTypes.AUDIO_AC4, ignoreCase = true)
                         val isDdp = mime.equals(MimeTypes.AUDIO_E_AC3, ignoreCase = true)
@@ -225,7 +366,7 @@ class AudioEngine(private val context: Context) {
                             mime.equals(MimeTypes.AUDIO_AC4, ignoreCase = true) -> "Dolby Atmos (AC-4)"
                             mime.equals(MimeTypes.AUDIO_E_AC3, ignoreCase = true) -> "Dolby Digital Plus"
                             mime.equals(MimeTypes.AUDIO_AC3, ignoreCase = true) -> "Dolby Digital"
-                            mime.equals(MimeTypes.AUDIO_FLAC, ignoreCase = true) -> "FLAC Lossless"
+                            isFlac -> "FLAC Lossless"
                             mime.equals(MimeTypes.AUDIO_RAW, ignoreCase = true) -> "PCM WAV"
                             mime.equals(MimeTypes.AUDIO_MPEG, ignoreCase = true) -> "MP3"
                             mime.equals(MimeTypes.AUDIO_AAC, ignoreCase = true) -> "AAC"
@@ -240,6 +381,8 @@ class AudioEngine(private val context: Context) {
                             channelCount = channels,
                             sampleRateHz = sampleRate,
                             bitrateBps = bitrate,
+                            bitDepth = bitDepth,
+                            isFlac = isFlac,
                             isDolbyAtmos = isAtmos,
                             isDolbyDigitalPlus = isDdp,
                             isMultichannel = channels > 2
@@ -439,6 +582,7 @@ class AudioEngine(private val context: Context) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
         exoPlayer.playbackParameters = PlaybackParameters(clamped)
         _playbackState.update { it.copy(playbackSpeed = clamped) }
+        syncAudioOffloadPolicy()
     }
 
     fun setVolume(volume: Float) {
@@ -593,6 +737,7 @@ class AudioEngine(private val context: Context) {
         SharedPlayerHolder.unregisterShutdownHook(shutdownHook)
         stopPositionTicker()
         runCatching { exoPlayer.removeListener(playerListener) }
+        runCatching { exoPlayer.removeAnalyticsListener(analyticsListener) }
         controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
         controllerFuture = null
         fallbackArtworkCache.evictAll()

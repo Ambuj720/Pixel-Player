@@ -64,6 +64,7 @@ fun SettingsScreen(
     onColorPresetChange: (ColorPreset) -> Unit,
     onDynamicAlbumColorsChange: (Boolean) -> Unit,
     onDolbyAtmosChange: (Boolean) -> Unit,
+    onHardwareFlacChange: (Boolean) -> Unit,
     onGaplessChange: (Boolean) -> Unit,
     onReducedMotionChange: (Boolean) -> Unit,
     onImportClick: () -> Unit,
@@ -248,6 +249,30 @@ fun SettingsScreen(
                             checked = uiState.spatialAudio.isEnabled,
                             onCheckedChange = onDolbyAtmosChange,
                             modifier = Modifier.testTag("settings_dolby_atmos_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Hardware FLAC Decoding", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (uiState.flacHardware.hasHardwareFlacDecoder) {
+                                    "Hardware decoder detected (${uiState.flacHardware.preferredDecoderName}) • Hi-Res float output"
+                                } else {
+                                    "No dedicated FLAC silicon found • Uses Hi-Res float output with software fallback"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiState.flacHardware.isEnabled,
+                            onCheckedChange = onHardwareFlacChange,
+                            modifier = Modifier.testTag("settings_hardware_flac_switch")
                         )
                     }
 

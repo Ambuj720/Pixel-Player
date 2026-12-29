@@ -579,14 +579,22 @@ private fun NowPlayingControlsBody(
     Spacer(modifier = Modifier.height(if (compact) 4.dp else 10.dp))
     val badgeText = remember(fmt, spatialAudio.isEnabled, spatialAudio.profile) {
         val khz = if (fmt.sampleRateHz > 0) " • ${String.format("%.1f", fmt.sampleRateHz / 1000f)} kHz" else ""
+        val bit = if (fmt.bitDepth > 0) " • ${fmt.bitDepthLabel}" else ""
+        val hw = when {
+            fmt.activeDecoderName.isNotEmpty() && fmt.isHardwareDecoder -> " • HW"
+            fmt.isFlac && fmt.activeDecoderName.isNotEmpty() -> " • SW"
+            else -> ""
+        }
         when {
             fmt.isDolbyAtmos -> "Dolby Atmos • ${fmt.channelLayoutLabel}$khz"
             fmt.isDolbyDigitalPlus -> "Dolby Digital Plus • ${fmt.channelLayoutLabel}$khz"
+            fmt.isFlac && spatialAudio.isEnabled -> "FLAC$bit$khz$hw • Spatial (${spatialAudio.profile.label})"
+            fmt.isFlac -> "FLAC Lossless$bit$khz$hw"
             spatialAudio.isEnabled -> "Dolby Atmos Spatial (${spatialAudio.profile.label}) • ${fmt.codecLabel}$khz"
-            else -> "${fmt.codecLabel} • ${fmt.channelLayoutLabel}$khz"
+            else -> "${fmt.codecLabel}$bit • ${fmt.channelLayoutLabel}$khz"
         }
     }
-    val highlightAtmos = fmt.isDolbyAtmos || spatialAudio.isEnabled
+    val highlightAtmos = fmt.isDolbyAtmos || spatialAudio.isEnabled || (fmt.isFlac && fmt.isHardwareDecoder)
     Surface(
         onClick = onOpenAudioStudio,
         color = if (highlightAtmos) MaterialTheme.colorScheme.primaryContainer

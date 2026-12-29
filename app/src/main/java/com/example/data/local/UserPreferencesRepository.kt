@@ -32,6 +32,7 @@ data class UserPreferences(
     val eqPreset: String = "Flat",
     val eqBandsMb: List<Int> = DEFAULT_EQ_BANDS,
     val dolbyAtmosEnabled: Boolean = false,
+    val hardwareFlacEnabled: Boolean = true,
     val atmosProfile: AtmosProfile = AtmosProfile.MUSIC,
     val spatialVirtualizerStrength: Int = 550,
     val bassBoostStrength: Int = 250,
@@ -57,6 +58,7 @@ class UserPreferencesRepository(private val context: Context) {
         val EQ_PRESET = stringPreferencesKey("eq_preset")
         val EQ_BANDS_MB = stringPreferencesKey("eq_bands_mb")
         val DOLBY_ATMOS_ENABLED = booleanPreferencesKey("dolby_atmos_enabled")
+        val HARDWARE_FLAC_ENABLED = booleanPreferencesKey("hardware_flac_enabled")
         val ATMOS_PROFILE = stringPreferencesKey("atmos_profile")
         val SPATIAL_VIRTUALIZER = intPreferencesKey("spatial_virtualizer_strength")
         val BASS_BOOST = intPreferencesKey("bass_boost_strength")
@@ -88,6 +90,7 @@ class UserPreferencesRepository(private val context: Context) {
                 ?.takeIf { it.size == 5 }
                 ?: DEFAULT_EQ_BANDS,
             dolbyAtmosEnabled = prefs[Keys.DOLBY_ATMOS_ENABLED] ?: false,
+            hardwareFlacEnabled = prefs[Keys.HARDWARE_FLAC_ENABLED] ?: true,
             atmosProfile = prefs[Keys.ATMOS_PROFILE]?.let { runCatching { AtmosProfile.valueOf(it) }.getOrNull() }
                 ?: AtmosProfile.MUSIC,
             spatialVirtualizerStrength = prefs[Keys.SPATIAL_VIRTUALIZER] ?: 550,
@@ -165,6 +168,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setReducedMotion(enabled: Boolean) {
         context.dataStore.edit { it[Keys.REDUCED_MOTION] = enabled }
+    }
+
+    suspend fun setHardwareFlacEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.HARDWARE_FLAC_ENABLED] = enabled }
     }
 
     suspend fun setInitialAutoScanCompleted(completed: Boolean) {
